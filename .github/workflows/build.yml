@@ -1,0 +1,28 @@
+name: Build callbot
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Compile callbot (Linux amd64)
+        run: |
+          go mod init callbot
+          go get github.com/purpshell/meowcaller@latest go.mau.fi/whatsmeow@latest modernc.org/sqlite@latest
+          go mod tidy
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o callbot .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: callbot
+          path: callbot
