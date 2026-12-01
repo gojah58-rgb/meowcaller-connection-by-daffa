@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -116,6 +117,7 @@ func main() {
 
 func handleCall(w http.ResponseWriter, r *http.Request) {
 	var req struct {
+		Kind   string `json:"kind"` // "group" (default) atau "user" (telepon 1:1 ke nomor)
 		Target string `json:"target"`
 		File   string `json:"file"`
 		Video  *bool  `json:"video"`
@@ -131,6 +133,13 @@ func handleCall(w http.ResponseWriter, r *http.Request) {
 	if !wa.IsConnected() || !wa.IsLoggedIn() {
 		http.Error(w, "callbot belum terhubung/login ke WhatsApp", http.StatusServiceUnavailable)
 		return
+	}
+	if req.Kind == "user" && wa.Store.ID != nil {
+		user := strings.SplitN(strings.SplitN(req.Target, "@", 2)[0], ":", 2)[0]
+		if user == wa.Store.ID.User {
+			http.Error(w, "target adalah nomor callbot sendiri, pakai nomor lain sebagai owner", http.StatusBadRequest)
+			return
+		}
 	}
 	file := filepath.Join(videoDir, filepath.Base(req.File))
 	if _, err := os.Stat(file); err != nil {
@@ -160,12 +169,18 @@ func handleCall(w http.ResponseWriter, r *http.Request) {
 	}
 
 	timer := time.AfterFunc(25*time.Second, cancel) // batas waktu membuat panggilan
-	call, err := mc.GroupCallByIDWithOptions(callCtx, req.Target,
-		meowcaller.GroupCallOptions{GroupJID: req.Target, Video: withVideo})
+	var call *meowcaller.Call
+	var err error
+	if req.Kind == "user" {
+		call, err = mc.CallWithOptions(callCtx, req.Target, meowcaller.CallOptions{Video: withVideo})
+	} else {
+		call, err = mc.GroupCallByIDWithOptions(callCtx, req.Target,
+			meowcaller.GroupCallOptions{GroupJID: req.Target, Video: withVideo})
+	}
 	timer.Stop()
 	if err != nil {
 		release()
-		http.Error(w, "gagal menelpon grup: "+err.Error(), http.StatusBadGateway)
+		http.Error(w, "gagal menelpon: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	s.call = call
