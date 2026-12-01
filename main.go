@@ -119,6 +119,10 @@ func handleCall(w http.ResponseWriter, r *http.Request) {
 		Target string `json:"target"`
 		File   string `json:"file"`
 		Video  *bool  `json:"video"`
+		// Loops: berapa kali video diputar ulang (0 = ulang terus sampai /hangup atau batas waktu)
+		Loops int `json:"loops"`
+		// MaxMinutes: batas durasi panggilan sejak tersambung (0 = tanpa batas)
+		MaxMinutes int `json:"max_minutes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Target == "" {
 		http.Error(w, "request tidak valid", http.StatusBadRequest)
@@ -171,7 +175,14 @@ func handleCall(w http.ResponseWriter, r *http.Request) {
 	start := func() {
 		once.Do(func() {
 			started.Store(true)
-			go play(callCtx, call, file, withVideo)
+			if req.MaxMinutes > 0 {
+				time.AfterFunc(time.Duration(req.MaxMinutes)*time.Minute, func() {
+					log.Printf("[callbot] batas %d menit tercapai, menutup panggilan", req.MaxMinutes)
+					_ = call.Hangup()
+					cancel()
+				})
+			}
+			go play(callCtx, call, file, withVideo, req.Loops)
 		})
 	}
 	call.OnReady(start)
@@ -214,9 +225,34 @@ func handleHangup(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(`{"ok":true}`))
 }
 
-// play memutar audio + video dari file ke dalam panggilan, lalu menutup panggilan.
-func play(ctx context.Context, call *meowcaller.Call, file string, withVideo bool) {
-	log.Printf("[callbot] media mulai: %s (video=%v)", file, withVideo)
+// play memutar file berulang (loops kali, 0 = tanpa henti) lalu menutup panggilan.
+func play(ctx context.Context, call *meowcaller.Call, file string, withVideo bool, loops int) {
+	log.Printf("[callbot] media mulai: %s (video=%v, loops=%d)", file, withVideo, loops)
+	for i := 0; loops == 0 || i < loops; i++ {
+		if ctx.Err() != nil {
+			return
+		}
+		began := time.Now()
+		log.Printf("[callbot] putaran %d", i+1)
+		playOnce(ctx, call, file, withVideo)
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(began) < 2*time.Second {
+			log.Println("[callbot] putaran selesai terlalu cepat (file rusak/ffmpeg gagal?), berhenti")
+			break
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	time.Sleep(2 * time.Second)
+	log.Println("[callbot] selesai, menutup panggilan")
+	_ = call.Hangup()
+}
+
+// playOnce memutar audio + video dari file satu kali penuh.
+func playOnce(ctx context.Context, call *meowcaller.Call, file string, withVideo bool) {
 	var wg sync.WaitGroup
 
 	// ---- audio: mp4 -> PCM 16 kHz mono -> Player ----
@@ -296,12 +332,6 @@ func play(ctx context.Context, call *meowcaller.Call, file string, withVideo boo
 	}
 
 	wg.Wait()
-	if ctx.Err() != nil {
-		return
-	}
-	time.Sleep(2 * time.Second)
-	log.Println("[callbot] selesai, menutup panggilan")
-	_ = call.Hangup()
 }
 
 // splitAnnexB memecah stream H.264 Annex-B jadi access unit; batas AU = NAL tipe 9 (AUD).
